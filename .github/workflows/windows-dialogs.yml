@@ -73,6 +73,52 @@ jobs:
               [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr hwnd, ref Point point);
               [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
               [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
+              [StructLayout(LayoutKind.Sequential)] struct GuiInfo {
+                  public int Size, Flags;
+                  public IntPtr Active, Focus, Capture, MenuOwner, MoveSize, Caret;
+                  public int L, T, R, B;
+              }
+              [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GuiInfo info);
+              [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr hwnd);
+              [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr hwnd);
+              [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent, IntPtr child);
+              [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, EachWindow callback, IntPtr value);
+              [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder text, int limit);
+              [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, IntPtr wparam, string value, uint flags, uint ms, out IntPtr result);
+              static bool IsEdit(IntPtr hwnd) {
+                  var n = new StringBuilder(128);
+                  GetClassName(hwnd, n, 128);
+                  return n.ToString().Equals("Edit", StringComparison.OrdinalIgnoreCase);
+              }
+              public static bool SetFilename(int owner, IntPtr dialog, string path) {
+                  uint processId;
+                  uint thread = GetWindowThreadProcessId(dialog, out processId);
+                  if (processId != owner) return false;
+                  GuiInfo info = new GuiInfo { Size = Marshal.SizeOf(typeof(GuiInfo)) };
+                  IntPtr edit = IntPtr.Zero;
+                  EnumChildWindows(dialog, (child, data) => {
+                      if (!IsEdit(child) || !IsWindowVisible(child)) return true;
+                      for (IntPtr parent = child; parent != IntPtr.Zero && parent != dialog; parent = GetParent(parent)) {
+                          if (GetDlgCtrlID(parent) != 1148) continue;
+                          edit = child;
+                          return false;
+                      }
+                      return true;
+                  }, IntPtr.Zero);
+                  if (edit == IntPtr.Zero && GetGUIThreadInfo(thread, ref info) &&
+                       IsChild(dialog, info.Focus) && IsEdit(info.Focus)) edit = info.Focus;
+                  if (edit == IntPtr.Zero) {
+                      var edits = new System.Collections.Generic.List<IntPtr>();
+                      EnumChildWindows(dialog, (child, data) => {
+                          if (IsEdit(child) && IsWindowVisible(child)) edits.Add(child);
+                          return true;
+                      }, IntPtr.Zero);
+                      if (edits.Count == 1) edit = edits[0];
+                  }
+                  if (edit == IntPtr.Zero) return false;
+                  IntPtr result;
+                  return SendMessageTimeout(edit, 0x000C, IntPtr.Zero, path, 2, 2000, out result) != IntPtr.Zero && result != IntPtr.Zero;
+              }
               public static IntPtr Find(int owner, string title) {
                   IntPtr found = IntPtr.Zero;
                   EnumWindows((hwnd, value) => {
@@ -138,23 +184,13 @@ jobs:
             $condition = [System.Windows.Automation.AndCondition]::new(
               [System.Windows.Automation.PropertyCondition]::new($nameProp,$buttonName),
               [System.Windows.Automation.PropertyCondition]::new($typeProp,[System.Windows.Automation.ControlType]::Button))
-            $button = $dialog.FindFirst($desc,$condition)
-            if (!$button) { throw "Dialog button not found: $buttonName" }
+            $button = Await { $dialog.FindFirst($desc,$condition) } "dialog button $buttonName"
             ClickElement $button
           }
           function Filename($dialog,[string]$path) {
-            $edit = [System.Windows.Automation.PropertyCondition]::new($typeProp,[System.Windows.Automation.ControlType]::Edit)
-            $filename = [System.Windows.Automation.PropertyCondition]::new($idProp,'1148')
-            $container = $dialog.FindFirst($desc,$filename)
-            if ($container -and $container.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit) {
-              $field = $container
-            } elseif ($container) {
-              $field = $container.FindFirst($desc,$edit)
-            } else {
-              $field = $dialog.FindAll($desc,$edit) | Where-Object { $_.Current.Name -match '^File name' -or $_.Current.AutomationId -eq '1001' } | Select-Object -First 1
-            }
-            if (!$field) { throw 'Could not find the native File name field.' }
-            $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($path)
+            $handle = [IntPtr]$dialog.Current.NativeWindowHandle
+            [void](Await { [TestWindow]::SetFilename($app.Id,$handle,$path) } 'native file name field accepts a path')
+            Write-Host "Entered the selected path in the native file chooser."
           }
           try {
             [void](Await { Dialog 'Grade Desk' } 'installed Grade Desk window')
