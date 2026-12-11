@@ -1,0 +1,127 @@
+name: Grade Desk file dialogs
+on:
+  push:
+    branches: [qa/grade-desk-dialogs]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  installed-dialogs:
+    runs-on: windows-2022
+    timeout-minutes: 7
+    steps:
+      - name: Download and verify the exact private v1.0 installer
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP 'GradeDeskDialogQA'
+          New-Item -ItemType Directory -Force $work | Out-Null
+          gh release download v1.0 --repo $env:GITHUB_REPOSITORY --pattern GradeDesk-Setup.exe --dir $work
+          if ($LASTEXITCODE -ne 0) { throw 'Private release download failed.' }
+          $setup = Join-Path $work 'GradeDesk-Setup.exe'
+          if ((Get-FileHash $setup -Algorithm SHA256).Hash -ne '72ee1b5af3b78c1787eabe3ae514111b7982b1889042bbae09792deb54326b21') { throw 'Installer SHA-256 mismatch.' }
+          $result = Start-Process $setup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw "Install failed: $($result.ExitCode)" }
+      - name: Drive the actual Open and Save dialogs and compare the TSV
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+          $appDir = Join-Path $env:ProgramFiles 'VVK\Abdul_Hannan'
+          $inputPath = Join-Path $appDir 'Students.txt'
+          $outDir = Join-Path $env:RUNNER_TEMP 'GradeDeskDialogQA'
+          $saveBase = Join-Path $outDir 'verified-grades'
+          $outPath = "$saveBase.tsv"
+          $originalHash = (Get-FileHash $inputPath).Hash
+          $app = Start-Process (Join-Path $appDir 'GradeDesk.exe') -PassThru
+          $keys = New-Object -ComObject WScript.Shell
+          $root = [System.Windows.Automation.AutomationElement]::RootElement
+          $desc = [System.Windows.Automation.TreeScope]::Descendants
+          $child = [System.Windows.Automation.TreeScope]::Children
+          $trueCondition = [System.Windows.Automation.Condition]::TrueCondition
+          $nameProp = [System.Windows.Automation.AutomationElement]::NameProperty
+          $idProp = [System.Windows.Automation.AutomationElement]::AutomationIdProperty
+          $typeProp = [System.Windows.Automation.AutomationElement]::ControlTypeProperty
+          function Await([scriptblock]$probe, [string]$description) {
+            for ($n = 0; $n -lt 32; $n++) {
+              try { $answer = & $probe } catch [System.Windows.Automation.ElementNotAvailableException] { $answer = $null }
+              if ($answer) { return $answer }
+              Start-Sleep -Milliseconds 375
+            }
+            $titles = @($root.FindAll($child,$trueCondition) | Where-Object { $_.Current.ProcessId -eq $app.Id } | ForEach-Object { $_.Current.Name })
+            throw "Timed out: $description. Grade Desk windows: $($titles -join ', ')"
+          }
+          function Dialog([string]$caption) {
+            $condition = [System.Windows.Automation.PropertyCondition]::new($nameProp,$caption)
+            $matches = $root.FindAll($child,$condition)
+            foreach ($match in $matches) { if ($match.Current.ProcessId -eq $app.Id) { return $match } }
+          }
+          function Menu([string]$letter) {
+            if (!$keys.AppActivate($app.Id)) { throw 'Could not activate the installed Grade Desk window.' }
+            $keys.SendKeys('%f')
+            Start-Sleep -Milliseconds 400
+            $keys.SendKeys($letter)
+          }
+          function Button($dialog, [string]$buttonName) {
+            $condition = [System.Windows.Automation.AndCondition]::new(
+              [System.Windows.Automation.PropertyCondition]::new($nameProp,$buttonName),
+              [System.Windows.Automation.PropertyCondition]::new($typeProp,[System.Windows.Automation.ControlType]::Button))
+            $button = $dialog.FindFirst($desc,$condition)
+            if (!$button) { throw "Dialog button not found: $buttonName" }
+            $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+          }
+          function Filename($dialog,[string]$path) {
+            $edit = [System.Windows.Automation.PropertyCondition]::new($typeProp,[System.Windows.Automation.ControlType]::Edit)
+            $filename = [System.Windows.Automation.PropertyCondition]::new($idProp,'1148')
+            $container = $dialog.FindFirst($desc,$filename)
+            if ($container -and $container.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit) {
+              $field = $container
+            } elseif ($container) {
+              $field = $container.FindFirst($desc,$edit)
+            } else {
+              $field = $dialog.FindAll($desc,$edit) | Where-Object { $_.Current.Name -match '^File name' -or $_.Current.AutomationId -eq '1001' } | Select-Object -First 1
+            }
+            if (!$field) { throw 'Could not find the native File name field.' }
+            $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($path)
+          }
+          try {
+            [void](Await { Dialog 'Grade Desk' } 'installed Grade Desk window')
+            Menu 'o'
+            $dialog = Await { Dialog 'Open' } 'native Open dialog'
+            Filename $dialog $inputPath
+            Button $dialog 'Open'
+            [void](Await { -not (Dialog 'Open') } 'Open closes after selection')
+            $main = Await { Dialog 'Grade Desk' } 'main window after opening'
+            $loaded = [System.Windows.Automation.PropertyCondition]::new($nameProp,'4 student records from Students.txt')
+            [void](Await { $main.FindFirst($desc,$loaded) } 'status shows four loaded student records')
+            Write-Host 'PASS: Open dialog selected the installed sample; UI reported four loaded rows.'
+
+            Menu 's'
+            $dialog = Await { Dialog 'Save As' } 'native Save As dialog for cancellation'
+            Button $dialog 'Cancel'
+            [void](Await { -not (Dialog 'Save As') } 'Save As closes after Cancel')
+            if (Test-Path $outPath) { throw 'Unexpected report after cancellation.' }
+            Write-Host 'PASS: the Save As dialog was cancelled.'
+
+            Menu 's'
+            $dialog = Await { Dialog 'Save As' } 'native Save As dialog for export'
+            Filename $dialog $saveBase
+            Button $dialog 'Save'
+            [void](Await { Test-Path $outPath } 'TSV export with automatic extension')
+            $expected = @(
+              "First name`tSurname`tAverage`tMedian`tAverage result`tMedian result",
+              "Aster`tBirch`t8.60`t8.20`tPass`tPass",
+              "Elio`tBirch`t6.60`t6.60`tPass`tPass",
+              "Mila`tNorth`t6.80`t6.40`tPass`tPass",
+              "Nola`tWest`t8.40`t8.80`tPass`tPass"
+            )
+            $actual = [IO.File]::ReadAllLines($outPath)
+            if (($actual -join "`n") -cne ($expected -join "`n")) { throw "Exported rows differ: $($actual -join ' | ')" }
+            if ((Get-FileHash $inputPath).Hash -ne $originalHash) { throw 'The original sample was modified.' }
+            Write-Host 'PASS: Save As added .tsv and exported the exact four rows; original file unchanged.'
+            $actual | Write-Host
+          } finally {
+            if (!$app.HasExited) { Stop-Process -Id $app.Id -Force }
+          }
