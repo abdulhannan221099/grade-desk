@@ -1,0 +1,78 @@
+name: Build and verify Grade Desk encryption
+on:
+  push:
+    branches: [grade-desk-v1.1]
+    paths: [.github/workflows/verify-encryption.yml]
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build C++/CLI x64 and its native report DLL
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $msbuild = & $vswhere -latest -products '*' -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+          if (!$msbuild) { throw 'MSBuild was not found' }
+          & $msbuild GradeDesk.sln /m /p:Configuration=Release /p:Platform=x64
+          if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
+      - name: Test plain and encrypted file handling before and after installation
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $testDir = Join-Path $env:RUNNER_TEMP 'GradeDeskEncryption'
+          New-Item -ItemType Directory -Force $testDir | Out-Null
+          $inputPath = Join-Path $testDir 'two-students.txt'
+          @('Name Surname HW1 HW2 HW3 Exam','Mira West 2 10 10 3','Noa Aster 5 5 5 5') | Set-Content -LiteralPath $inputPath -Encoding ASCII
+          function Check-GradeDesk([string]$app,[string]$stage) {
+            $outputs = @()
+            foreach ($mode in @('--smoke-test','--crypto-test')) {
+              $out = Join-Path $testDir "$stage-$mode.tsv"
+              $run = Start-Process $app -ArgumentList "$mode `"$inputPath`" `"$out`"" -PassThru -Wait
+              if ($run.ExitCode -ne 0) { throw "$stage $mode exited with $($run.ExitCode)" }
+              $outputs += $out
+            }
+            if ((Get-FileHash $outputs[0]).Hash -ne (Get-FileHash $outputs[1]).Hash) { throw 'Plain and decrypted TSV differ' }
+            Get-Content -LiteralPath $outputs[0]
+            Write-Host "PASS $stage : encryption round-trip, randomized output, wrong-key rejection, tamper rejection and byte-identical TSV."
+          }
+          $exe = Join-Path $PWD 'out\x64\Release\GradeDesk.exe'
+          Check-GradeDesk $exe 'build'
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { throw 'Inno Setup compiler not found' }
+          & $iscc GradeDesk-Setup.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
+          $setup = (Resolve-Path 'dist\GradeDesk-Setup.exe').Path
+          $result = Start-Process $setup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru -Wait
+          if ($result.ExitCode -ne 0) { throw 'Install failed' }
+          $installDir = Join-Path $env:ProgramFiles 'VVK\Abdul_Hannan'
+          try {
+            Check-GradeDesk (Join-Path $installDir 'GradeDesk.exe') 'installed'
+          } finally {
+            $uninstall = Start-Process (Join-Path $installDir 'unins000.exe') -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -PassThru -Wait
+            if ($uninstall.ExitCode -ne 0) { throw 'Uninstall failed' }
+          }
+          Get-FileHash $setup -Algorithm SHA256
+      - name: Preserve the tested installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: Grade-Desk-v1.1-verified-installer
+          path: dist/GradeDesk-Setup.exe
+          if-no-files-found: error
+          retention-days: 1
+      - name: Publish the tested installer and corresponding source
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:GITHUB_REPOSITORY -ne 'abdulhannan221099/grade-desk') { throw 'Unexpected repo' }
+          $digest = (Get-FileHash 'dist\GradeDesk-Setup.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
+          $notes = "Task 4 independent C++/CLI rebuild, developed with AI assistance. Adds passphrase-based .gde encryption and decryption using .NET cryptography. A Windows test verified plain and encrypted inputs, wrong-passphrase and tamper rejection, an identical TSV export, and installation/uninstallation. The v1.1 encryption menus were not clicked manually. Installer SHA-256: $digest"
+          gh release create v1.1 'dist/GradeDesk-Setup.exe' --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --latest --title 'Grade Desk v1.1 · Encrypted student files' --notes $notes
+          if ($LASTEXITCODE -ne 0) { throw 'Release publication failed' }

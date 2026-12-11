@@ -2,7 +2,7 @@
 
 A separate C++/CLI Windows Forms front end for the new Systems Programming console project. The native report DLL uses the same Person and grade-file reader as the independently written console project. It sorts students by surname and first name. The table shows both grade methods and whether each result passes.
 
-
+This is a new, AI-assisted implementation from the assignment brief. No earlier third-party repository or commits were reused.
 
 ## Build and install
 
@@ -21,3 +21,16 @@ Native report tests passed on Linux. The Windows runner built the Release x64 C+
 
 Windows test: https://github.com/abdulhannan221099/grade-desk/actions/runs/48875336725
 Installer SHA-256: `72ee1b5af3b78c1787eabe3ae514111b7982b1889042bbae09792deb54326b21`.
+
+## Encrypted student files (v1.1)
+
+Use **File → Set passphrase**, then **File → Encrypt student file** to create
+an encrypted `.gde` copy of a valid student text file. The original stays
+unchanged. Set the same passphrase before opening the `.gde` file from the
+normal Open menu. A wrong passphrase or modified file is rejected. Reports
+exported by **Save displayed grades** are still plain-text TSV. Don't use
+the synthetic sample passphrase in real work.
+
+The file format uses .NET cryptography: AES-256-CBC with a fresh IV, PBKDF2
+with SHA-256 and a random salt, and HMAC-SHA-256 checked before decryption.
+The older v1.0 release and its automated dialog results are unchanged.

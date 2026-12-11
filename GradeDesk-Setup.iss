@@ -1,7 +1,7 @@
 [Setup]
 AppId={{472A406B-C66D-44B7-98B1-41702D94CF71}
 AppName=Grade Desk
-AppVersion=1.0
+AppVersion=1.1
 AppPublisher=VVK
 AppCopyright=Abdul Hannan
 VersionInfoCompany=VVK
