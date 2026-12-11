@@ -71,6 +71,7 @@ jobs:
               [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int limit);
               [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
               [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr hwnd, ref Point point);
+              [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
               [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
               public static IntPtr Find(int owner, string title) {
                   IntPtr found = IntPtr.Zero;
@@ -88,9 +89,12 @@ jobs:
               }
               public static bool Click(int owner, IntPtr hwnd, int x, int y) {
                   uint pid;
+                  Point point = new Point { X = x, Y = y };
+                  IntPtr hit = WindowFromPoint(point);
+                  GetWindowThreadProcessId(hit, out pid);
+                  if (pid == owner) hwnd = hit;
                   GetWindowThreadProcessId(hwnd, out pid);
                   if (pid != owner) return false;
-                  Point point = new Point { X = x, Y = y };
                   if (!ScreenToClient(hwnd, ref point)) return false;
                   IntPtr pos = new IntPtr((point.Y << 16) | (point.X & 65535));
                   return PostMessage(hwnd, 0x0201, new IntPtr(1), pos) &&
