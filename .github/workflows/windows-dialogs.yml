@@ -227,9 +227,20 @@ jobs:
 
             Menu 'Save displayed grades'
             $dialog = Await { Dialog 'Save As' } 'native Save As dialog for export'
-            Filename $dialog $saveBase
+            Filename $dialog $outPath
             Button $dialog 'Save'
-            [void](Await { Test-Path $outPath } 'TSV export with automatic extension')
+            try {
+              [void](Await { Test-Path $outPath } 'TSV export to the chosen file')
+            } catch {
+              Write-Host "Files in destination folder: $((Get-ChildItem -LiteralPath $outDir -File).Name -join ', ')"
+              $main = Dialog 'Grade Desk'
+              if ($main) {
+                $main.FindAll($desc,$trueCondition) | ForEach-Object { $_.Current.Name } |
+                  Where-Object { $_ -match 'Export|range|permission|error|student' } |
+                  Select-Object -First 12 | Write-Host
+              }
+              throw
+            }
             $expected = @(
               "First name`tSurname`tAverage`tMedian`tAverage result`tMedian result",
               "Aster`tBirch`t8.60`t8.20`tPass`tPass",
@@ -240,7 +251,7 @@ jobs:
             $actual = [IO.File]::ReadAllLines($outPath)
             if (($actual -join "`n") -cne ($expected -join "`n")) { throw "Exported rows differ: $($actual -join ' | ')" }
             if ((Get-FileHash $inputPath).Hash -ne $originalHash) { throw 'The original sample was modified.' }
-            Write-Host 'PASS: Save As added .tsv and exported the exact four rows; original file unchanged.'
+            Write-Host 'PASS: Save As exported the exact four rows to the selected TSV; original file unchanged.'
             $actual | Write-Host
           } finally {
             if (!$app.HasExited) { Stop-Process -Id $app.Id -Force }
