@@ -2,7 +2,7 @@ name: Build and verify Grade Desk encryption
 on:
   push:
     branches: [grade-desk-v1.1]
-    paths: [.github/workflows/verify-encryption.yml]
+    paths: [.github/workflows/verify-encryption.yml, GradeDesk.cpp, GradeDesk.vcxproj, GradeDesk-Setup.iss]
 permissions:
   contents: write
 jobs:
