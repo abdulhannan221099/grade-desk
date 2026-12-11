@@ -222,7 +222,7 @@ private:
         dialog->Text = "Grade Desk passphrase";
         dialog->ClientSize = System::Drawing::Size(405, 119);
         dialog->StartPosition = FormStartPosition::CenterParent;
-        dialog->FormBorderStyle = FormBorderStyle::FixedDialog;
+        dialog->FormBorderStyle = System::Windows::Forms::FormBorderStyle::FixedDialog;
         dialog->MinimizeBox = false;
         dialog->MaximizeBox = false;
         Label^ label = gcnew Label();
