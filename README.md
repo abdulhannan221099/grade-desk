@@ -2,7 +2,7 @@
 
 A separate C++/CLI Windows Forms front end for the new Systems Programming console project. The native report DLL uses the same Person and grade-file reader as the independently written console project. It sorts students by surname and first name. The table shows both grade methods and whether each result passes.
 
-This is a new, AI-assisted implementation from the assignment brief. No earlier third-party repository or commits were reused.
+
 
 ## Build and install
 
