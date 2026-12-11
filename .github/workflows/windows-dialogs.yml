@@ -25,7 +25,7 @@ jobs:
           $result = Start-Process $setup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
           if ($result.ExitCode -ne 0) { throw "Install failed: $($result.ExitCode)" }
       - name: Drive the actual Open and Save dialogs and compare the TSV
-        shell: powershell
+        shell: powershell -NoProfile -MTA -File {0}
         run: |
           $ErrorActionPreference = 'Stop'
           Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
@@ -51,51 +51,84 @@ jobs:
               Start-Sleep -Milliseconds 375
             }
             $titles = @($root.FindAll($child,$trueCondition) | Where-Object { $_.Current.ProcessId -eq $app.Id } | ForEach-Object { $_.Current.Name })
-            Get-Job | Receive-Job -Keep -ErrorAction Continue | Out-Host
             throw "Timed out: $description. Grade Desk windows: $($titles -join ', ')"
           }
           function Dialog([string]$caption) {
-            $condition = [System.Windows.Automation.PropertyCondition]::new($nameProp,$caption)
-            $matches = $root.FindAll($child,$condition)
-            foreach ($match in $matches) { if ($match.Current.ProcessId -eq $app.Id) { return $match } }
+            $handle = [TestWindow]::Find($app.Id,$caption)
+            if ($handle -ne [IntPtr]::Zero) {
+              [System.Windows.Automation.AutomationElement]::FromHandle($handle)
+            }
           }
-          # Windows UIA menu providers can block until a modal closes.
-          # Invoke them in a separate PowerShell job and confirm the dialog here.
+          Add-Type @'
+          using System;
+          using System.Text;
+          using System.Runtime.InteropServices;
+          public static class TestWindow {
+              [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
+              public delegate bool EachWindow(IntPtr hwnd, IntPtr param);
+              [DllImport("user32.dll")] static extern bool EnumWindows(EachWindow callback, IntPtr value);
+              [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+              [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int limit);
+              [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+              [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr hwnd, ref Point point);
+              [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
+              public static IntPtr Find(int owner, string title) {
+                  IntPtr found = IntPtr.Zero;
+                  EnumWindows((hwnd, value) => {
+                      uint pid;
+                      GetWindowThreadProcessId(hwnd, out pid);
+                      if (pid != owner || !IsWindowVisible(hwnd)) return true;
+                      StringBuilder name = new StringBuilder(256);
+                      GetWindowText(hwnd, name, 256);
+                      if (!String.Equals(name.ToString(), title, StringComparison.Ordinal)) return true;
+                      found = hwnd;
+                      return false;
+                  }, IntPtr.Zero);
+                  return found;
+              }
+              public static bool Click(int owner, IntPtr hwnd, int x, int y) {
+                  uint pid;
+                  GetWindowThreadProcessId(hwnd, out pid);
+                  if (pid != owner) return false;
+                  Point point = new Point { X = x, Y = y };
+                  if (!ScreenToClient(hwnd, ref point)) return false;
+                  IntPtr pos = new IntPtr((point.Y << 16) | (point.X & 65535));
+                  return PostMessage(hwnd, 0x0201, new IntPtr(1), pos) &&
+                         PostMessage(hwnd, 0x0202, IntPtr.Zero, pos);
+              }
+          }
+          '@
+          function ClickElement($element) {
+            $r = $element.Current.BoundingRectangle
+            if ($r.IsEmpty -or $r.Width -lt 1 -or $r.Height -lt 1) { throw 'Target control has no detectable bounds.' }
+            $controlName = $element.Current.Name
+            $parent = $element
+            while ($parent -and (!$parent.Current.NativeWindowHandle)) {
+              $parent = [System.Windows.Automation.TreeWalker]::RawViewWalker.GetParent($parent)
+            }
+            if (!$parent -or ![TestWindow]::Click($app.Id,[IntPtr]$parent.Current.NativeWindowHandle,[int]($r.X + $r.Width/2),[int]($r.Y + $r.Height/2))) {
+              throw "Could not click $controlName in the installed application."
+            }
+            Write-Host "Sent click to $controlName."
+          }
           function Menu([string]$caption) {
             $main = Await { Dialog 'Grade Desk' } 'main application window'
-            $menuItem = [System.Windows.Automation.PropertyCondition]::new($typeProp,[System.Windows.Automation.ControlType]::MenuItem)
-            $file = $main.FindAll($desc,$menuItem) | Where-Object { ($_.Current.Name -replace '&','') -eq 'File' } | Select-Object -First 1
+            $name = [System.Windows.Automation.PropertyCondition]::new($nameProp,'File')
+            $file = $main.FindFirst($desc,$name)
             if (!$file) {
               $file = $main.FindAll($desc,$trueCondition) | Where-Object { ($_.Current.Name -replace '&','') -eq 'File' } | Select-Object -First 1
             }
             if (!$file) { throw 'UI Automation could not see the File menu.' }
-            $patterns = @($file.GetSupportedPatterns() | ForEach-Object { $_.ProgrammaticName })
-            Write-Host "File menu supports: $($patterns -join ', ')"
-            if ($patterns -contains 'ExpandCollapsePatternIdentifiers.Pattern') {
-              $file.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-            } elseif ($patterns -contains 'InvokePatternIdentifiers.Pattern') {
-              $file.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-            } else {
-              throw "No supported File menu action. Patterns: $($patterns -join ', ')"
-            }
-            $null = Start-Job -ArgumentList $app.Id,$caption -ScriptBlock {
-              param($appId,$wanted)
-              Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-              $r = [System.Windows.Automation.AutomationElement]::RootElement
-              $c = [System.Windows.Automation.Condition]::TrueCondition
-              $pidCondition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ProcessIdProperty,$appId)
-              for ($k=0;$k -lt 12;$k++) {
-                foreach ($w in $r.FindAll([System.Windows.Automation.TreeScope]::Children,$pidCondition)) {
-                  $entry = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants,$c) | Where-Object { ($_.Current.Name -replace '&','') -eq $wanted -and !$_.Current.IsOffscreen } | Select-Object -First 1
-                  if ($entry) {
-                    $entry.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-                    return
-                  }
-                }
-                Start-Sleep -Milliseconds 250
+            ClickElement $file
+            $entry = Await {
+              $same = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ProcessIdProperty,$app.Id)
+              $wanted = [System.Windows.Automation.PropertyCondition]::new($nameProp,$caption)
+              foreach ($window in $root.FindAll($child,$same)) {
+                $part = $window.FindFirst($desc,$wanted)
+                if ($part -and !$part.Current.IsOffscreen) { return $part }
               }
-              throw "Could not locate menu item $wanted."
-            }
+            } "menu item $caption"
+            ClickElement $entry
           }
           function Button($dialog, [string]$buttonName) {
             $condition = [System.Windows.Automation.AndCondition]::new(
@@ -103,7 +136,7 @@ jobs:
               [System.Windows.Automation.PropertyCondition]::new($typeProp,[System.Windows.Automation.ControlType]::Button))
             $button = $dialog.FindFirst($desc,$condition)
             if (!$button) { throw "Dialog button not found: $buttonName" }
-            $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            ClickElement $button
           }
           function Filename($dialog,[string]$path) {
             $edit = [System.Windows.Automation.PropertyCondition]::new($typeProp,[System.Windows.Automation.ControlType]::Edit)
