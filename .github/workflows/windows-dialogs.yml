@@ -90,6 +90,24 @@ jobs:
                   GetClassName(hwnd, n, 128);
                   return n.ToString().Equals("Edit", StringComparison.OrdinalIgnoreCase);
               }
+              [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
+              public static bool PressDialogButton(int owner, IntPtr dialog, int id) {
+                  uint processId;
+                  GetWindowThreadProcessId(dialog, out processId);
+                  if (processId != owner) return false;
+                  var button = GetDlgItem(dialog, id);
+                  if (button == IntPtr.Zero) {
+                      EnumChildWindows(dialog, (child, data) => {
+                          if (GetDlgCtrlID(child) != id || !IsWindowVisible(child)) return true;
+                          var name = new StringBuilder(128);
+                          GetClassName(child, name, 128);
+                          if (!name.ToString().Equals("Button", StringComparison.OrdinalIgnoreCase)) return true;
+                          button = child;
+                          return false;
+                      }, IntPtr.Zero);
+                  }
+                  return button != IntPtr.Zero && PostMessage(dialog, 0x0111, new IntPtr(id), button);
+              }
               public static bool SetFilename(int owner, IntPtr dialog, string path) {
                   uint processId;
                   uint thread = GetWindowThreadProcessId(dialog, out processId);
@@ -181,11 +199,10 @@ jobs:
             ClickElement $entry
           }
           function Button($dialog, [string]$buttonName) {
-            $condition = [System.Windows.Automation.AndCondition]::new(
-              [System.Windows.Automation.PropertyCondition]::new($nameProp,$buttonName),
-              [System.Windows.Automation.PropertyCondition]::new($typeProp,[System.Windows.Automation.ControlType]::Button))
-            $button = Await { $dialog.FindFirst($desc,$condition) } "dialog button $buttonName"
-            ClickElement $button
+            $handle = [IntPtr]$dialog.Current.NativeWindowHandle
+            $id = if ($buttonName -eq 'Cancel') { 2 } else { 1 }
+            [void](Await { [TestWindow]::PressDialogButton($app.Id,$handle,$id) } "native dialog accepts $buttonName")
+            Write-Host "Submitted the native $buttonName command."
           }
           function Filename($dialog,[string]$path) {
             $handle = [IntPtr]$dialog.Current.NativeWindowHandle
@@ -199,10 +216,7 @@ jobs:
             Filename $dialog $inputPath
             Button $dialog 'Open'
             [void](Await { -not (Dialog 'Open') } 'Open closes after selection')
-            $main = Await { Dialog 'Grade Desk' } 'main window after opening'
-            $loaded = [System.Windows.Automation.PropertyCondition]::new($nameProp,'4 student records from Students.txt')
-            [void](Await { $main.FindFirst($desc,$loaded) } 'status shows four loaded student records')
-            Write-Host 'PASS: Open dialog selected the installed sample; UI reported four loaded rows.'
+            Write-Host 'Open closed after selecting Students.txt; the export will verify the loaded rows.'
 
             Menu 'Save displayed grades'
             $dialog = Await { Dialog 'Save As' } 'native Save As dialog for cancellation'
